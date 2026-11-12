@@ -1,0 +1,193 @@
+// Prisma schema — MVP multi-tenant POS.
+// Dev: SQLite. Produksi: ganti provider ke "postgresql" dan DATABASE_URL.
+// Lihat README untuk langkah migrasi.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Tenant {
+  id                   String    @id @default(cuid())
+  name                 String
+  slug                 String    @unique
+  address              String?
+  phone                String?
+  receiptFooter        String?
+  taxRate              Int       @default(0) // basis poin: 1100 = 11%
+  serviceRate          Int       @default(0) // basis poin
+  timezone             String    @default("Asia/Jakarta")
+  plan                 String    @default("trial")
+  planExpiresAt        DateTime?
+  midtransServerKey    String?
+  midtransClientKey    String?
+  midtransIsProduction Boolean   @default(false)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  users          User[]
+  categories     Category[]
+  products       Product[]
+  orders         Order[]
+  stockMovements StockMovement[]
+  auditLogs      AuditLog[]
+}
+
+model User {
+  id           String    @id @default(cuid())
+  tenantId     String
+  name         String
+  email        String    @unique
+  passwordHash String
+  role         String    @default("CASHIER") // OWNER | ADMIN | CASHIER
+  active       Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  orders         Order[]         @relation("OrderCashier")
+  stockMovements StockMovement[] @relation("StockUser")
+  auditLogs      AuditLog[]      @relation("AuditUser")
+
+  @@index([tenantId, role])
+}
+
+model Category {
+  id        String  @id @default(cuid())
+  tenantId  String
+  name      String
+  emoji     String  @default("📦")
+  sortOrder Int     @default(0)
+  active    Boolean @default(true)
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  products Product[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId, sortOrder])
+}
+
+model Product {
+  id        String  @id @default(cuid())
+  tenantId  String
+  categoryId String?
+  name      String
+  sku       String?
+  barcode   String?
+  price     Int     @default(0)
+  cost      Int     @default(0)
+  stock     Int     @default(0)
+  minStock  Int     @default(5)
+  unit      String  @default("pcs")
+  active    Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant    Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  category  Category?       @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  movements StockMovement[]
+  orderItems OrderItem[]
+
+  @@unique([tenantId, sku])
+  @@unique([tenantId, barcode])
+  @@index([tenantId, active])
+  @@index([tenantId, categoryId])
+}
+
+model StockMovement {
+  id         String   @id @default(cuid())
+  tenantId   String
+  productId  String
+  userId     String?
+  orderId    String?
+  type       String // IN | OUT | ADJUST | RETURN
+  qty        Int // delta: + masuk, - keluar
+  stockAfter Int
+  note       String?
+  createdAt  DateTime @default(now())
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user    User?   @relation("StockUser", fields: [userId], references: [id], onDelete: SetNull)
+  order   Order?  @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, productId, createdAt])
+  @@index([tenantId, createdAt])
+}
+
+model Order {
+  id            String    @id @default(cuid())
+  tenantId      String
+  orderNumber   String
+  cashierId     String
+  customerName  String?
+  subtotal      Int
+  discountType  String    @default("NONE") // NONE | PERCENT | NOMINAL
+  discountValue Int       @default(0)
+  discountAmount Int      @default(0)
+  taxAmount     Int       @default(0)
+  serviceAmount Int       @default(0)
+  total         Int
+  costTotal     Int       @default(0)
+  paidAmount    Int       @default(0)
+  changeAmount  Int       @default(0)
+  paymentMethod String // CASH | QRIS | CARD | TRANSFER
+  status        String    @default("PENDING") // PENDING | PAID | REFUNDED | CANCELLED
+  note          String?
+  provider      String? // MIDTRANS | DEMO
+  providerRef   String?
+  qrString      String?
+  qrUrl         String?
+  paidAt        DateTime?
+  refundedAt    DateTime?
+  refundReason  String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  tenant    Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  cashier   User            @relation("OrderCashier", fields: [cashierId], references: [id])
+  items     OrderItem[]
+  movements StockMovement[]
+
+  @@unique([tenantId, orderNumber])
+  @@index([tenantId, createdAt])
+  @@index([tenantId, status])
+}
+
+model OrderItem {
+  id        String @id @default(cuid())
+  orderId   String
+  productId String?
+  name      String
+  sku       String?
+  price     Int
+  cost      Int    @default(0)
+  qty       Int
+  total     Int
+
+  order   Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([productId])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  tenantId  String
+  userId    String?
+  action    String
+  detail    String?
+  ip        String?
+  createdAt DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User?  @relation("AuditUser", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+}
